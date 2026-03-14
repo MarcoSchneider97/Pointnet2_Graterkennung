@@ -1,258 +1,158 @@
-# Pytorch Implementation of PointNet and PointNet++ 
+# PointNet2_Graterkennung (Laserlinien-only)
 
-This repo is implementation for [PointNet](http://openaccess.thecvf.com/content_cvpr_2017/papers/Qi_PointNet_Deep_Learning_CVPR_2017_paper.pdf) and [PointNet++](http://papers.nips.cc/paper/7095-pointnet-deep-hierarchical-feature-learning-on-point-sets-in-a-metric-space.pdf) in pytorch.
+Dieses Repository wurde konsequent auf **Laserlinien für Graterkennung** reduziert.
 
-## Update
-**2021/03/27:** 
+## Zielbild
+- **Input:** geordnete Laserlinie (`x,z` oder `x,y,z`)
+- **Tasks:**
+  1. **Linien-Klassifikation** (`IO` / `NIO`)
+  2. **Punktweise Segmentierung** (`Grad` / `kein Grad` entlang der Linie)
 
-(1) Release pre-trained models for semantic segmentation, where PointNet++ can achieve **53.5\%** mIoU.
+---
 
-(2) Release pre-trained models for classification and part segmentation in `log/`.
+## Warum Segmentierung statt Part-Segmentierung?
 
-**2021/03/20:** Update codes for classification, including:
+Für deinen Fall ist **Semantische Segmentierung** die richtige Wahl:
 
-(1) Add codes for training **ModelNet10** dataset. Using setting of ``--num_category 10``. 
+- Du hast im Kern **eine Objektart** (eine Laserlinie), und innerhalb davon zwei semantische Zustände pro Punkt (`Grad` vs. `kein Grad`).
+- **Part-Segmentation** ist eher sinnvoll, wenn ein Objekt aus mehreren wiederkehrenden Teilen besteht **und** zusätzlich Objektklassenkonditionierung nötig ist (wie ShapeNet).
+- Für die Graterkennung auf einer einzelnen Linie bringt Part-Segmentation typischerweise keinen Zusatznutzen, aber mehr Komplexität.
 
-(2) Add codes for running on CPU only. Using setting of ``--use_cpu``. 
+➡ Empfehlung: **Erst Segmentierung trainieren**, daraus robuste Merkmale/Ableitungen gewinnen, und optional daraus eine Linien-Klassifikation ableiten (z. B. "hat Linie mindestens X Grad-Punkte?").
 
-(3) Add codes for offline data preprocessing to accelerate training. Using setting of ``--process_data``. 
+---
 
-(4) Add codes for training with uniform sampling. Using setting of ``--use_uniform_sample``. 
+## Pretraining vs. From-Scratch
 
-**2019/11/26:**
+### Empfehlung für deinen Use Case
+**Primär from-scratch auf deinen echten Laserlinien trainieren.**
 
-(1) Fixed some errors in previous codes and added data augmentation tricks. Now classification by only 1024 points can achieve **92.8\%**! 
+Begründung:
+- Domain-Gap zu ModelNet/ShapeNet/S3DIS ist sehr groß (3D-Objekte vs. hochpräzise 1D-Profilgeometrie).
+- Dein relevantes Merkmal (Grad) ist **sehr lokal und sehr klein** (< 1 mm); generische 3D-Pretraining-Features übertragen oft schlecht.
+- Reale Sensorartefakte, Oberflächencharakteristik, Prozessparameter sind entscheidend und in Standarddatensätzen nicht enthalten.
 
-(2) Added testing codes, including classification and segmentation, and semantic segmentation with visualization. 
+### Wann Pretraining trotzdem testen?
+- Nur wenn du sehr wenige gelabelte Linien hast.
+- Dann eher mit **selbst-supervised / in-domain pretraining** auf vielen ungelabelten Laserlinien aus deinem Prozess (nicht auf ModelNet).
 
-(3) Organized all models into `./models` files for easy using.
+---
 
-## Install
-The latest codes are tested on Ubuntu 16.04, CUDA10.1, PyTorch 1.6 and Python 3.7:
-```shell
-conda install pytorch==1.6.0 cudatoolkit=10.1 -c pytorch
-```
+## Repo-Struktur (bereinigt)
 
-## Classification (ModelNet10/40)
-### Data Preparation
-Download alignment **ModelNet** [here](https://shapenet.cs.stanford.edu/media/modelnet40_normal_resampled.zip) and save in `data/modelnet40_normal_resampled/`.
-
-### Run
-You can run different modes with following codes. 
-* If you want to use offline processing of data, you can use `--process_data` in the first run. You can download pre-processd data [here](https://drive.google.com/drive/folders/1_fBYbDO3XSdRt3DSbEBe41r5l9YpIGWF?usp=sharing) and save it in `data/modelnet40_normal_resampled/`.
-* If you want to train on ModelNet10, you can use `--num_category 10`.
-```shell
-# ModelNet40
-## Select different models in ./models 
-
-## e.g., pointnet2_ssg without normal features
-python train_classification.py --model pointnet2_cls_ssg --log_dir pointnet2_cls_ssg
-python test_classification.py --log_dir pointnet2_cls_ssg
-
-## e.g., pointnet2_ssg with normal features
-python train_classification.py --model pointnet2_cls_ssg --use_normals --log_dir pointnet2_cls_ssg_normal
-python test_classification.py --use_normals --log_dir pointnet2_cls_ssg_normal
-
-## e.g., pointnet2_ssg with uniform sampling
-python train_classification.py --model pointnet2_cls_ssg --use_uniform_sample --log_dir pointnet2_cls_ssg_fps
-python test_classification.py --use_uniform_sample --log_dir pointnet2_cls_ssg_fps
-
-# ModelNet10
-## Similar setting like ModelNet40, just using --num_category 10
-
-## e.g., pointnet2_ssg without normal features
-python train_classification.py --model pointnet2_cls_ssg --log_dir pointnet2_cls_ssg --num_category 10
-python test_classification.py --log_dir pointnet2_cls_ssg --num_category 10
-```
-
-### Performance
-| Model | Accuracy |
-|--|--|
-| PointNet (Official) |  89.2|
-| PointNet2 (Official) | 91.9 |
-| PointNet (Pytorch without normal) |  90.6|
-| PointNet (Pytorch with normal) |  91.4|
-| PointNet2_SSG (Pytorch without normal) |  92.2|
-| PointNet2_SSG (Pytorch with normal) |  92.4|
-| PointNet2_MSG (Pytorch with normal) |  **92.8**|
-
-### Lasertriangulation-Use-Case (Keramikoberfläche: IO/NIO bzw. Grad/kein Grad)
-Dieses Repo wurde um einen dedizierten Workflow für **Laserlinien** erweitert, bei denen pro Messlinie nur **X/Z** vorliegen.
-
-#### Was automatisch passiert
-- Aus jeder Datei mit 2 Spalten `(x, z)` wird ein 3D-Punktsatz `(x, y, z)` erzeugt, wobei **`y = 0`** gesetzt wird.
-- Für PointNet++ werden optional Normalen `(nx, ny, nz)` entlang der Linie geschätzt:
-  - Tangente aus lokalen Differenzen
-  - Normale als 90°-Rotation in der X-Z-Ebene
-- Featureformat pro Punkt ist damit: **`[x, y, z, nx, ny, nz]`**.
-
-#### Neue Dateien / Skripte
-- `data_utils/LaserLineDataLoader.py`  
-  Datensatzklasse für train/test-Splits auf Laserlinien mit automatischer Resampling-, Normierungs- und Normalen-Berechnung.
-- `data_utils/prepare_laserline_dataset.py`  
-  Hilfsskript zum Erzeugen eines `train/` und `test/` Splits aus deinen aufgenommenen Klassenordnern.
-- `train_laserline_classification.py`  
-  Training für binäre oder mehrklassige Laserlinien-Klassifikation mit PointNet++.
-- `test_laserline_classification.py`  
-  Evaluation des trainierten Modells.
-
-#### Erwartete Datenstruktur
 ```text
-input_root/
-  IO/
-    line_0001.csv
-    line_0002.csv
-  NIO/
-    line_1001.csv
-    line_1002.csv
-```
-Dateien können `.csv`, `.txt`, `.npy` oder `.xyz` sein und enthalten mindestens 2 Spalten (`x,z`) oder 3 Spalten (`x,y,z`).
+laserline/
+  io.py
+  geometry.py
+  dataset.py
+  segmentation_dataset.py
 
-#### Split erzeugen
+data_utils/
+  LaserLineDataLoader.py           # backward-compatible alias
+  prepare_laserline_dataset.py     # classification split helper
+
+models/
+  pointnet2_utils.py
+  pointnet2_cls_ssg.py
+  laserline_sem_seg.py
+
+train_laserline_classification.py
+test_laserline_classification.py
+predict_laserline.py
+
+train_laserline_segmentation.py
+test_laserline_segmentation.py
+```
+
+---
+
+## 1) Klassifikation (IO/NIO)
+
+### Datenlayout
+```text
+data/laserline_burr/
+  train/IO/*.csv
+  train/NIO/*.csv
+  test/IO/*.csv
+  test/NIO/*.csv
+```
+
+### Split erzeugen
 ```bash
 python data_utils/prepare_laserline_dataset.py \
-  --input_root /pfad/zu/deinen_rohdaten \
+  --input_root /pfad/zu/raw_lines \
   --output_root data/laserline_burr \
   --test_ratio 0.2 \
   --copy
 ```
 
-Danach:
-```text
-data/laserline_burr/
-  train/IO, train/NIO
-  test/IO,  test/NIO
-```
-
-#### Training (PointNet++ SSG, mit Normalen)
+### Training
 ```bash
 python train_laserline_classification.py \
   --data_root data/laserline_burr \
   --model pointnet2_cls_ssg \
-  --gpu 0 \
-  --batch_size 32 \
+  --log_dir laserline_cls \
   --num_point 1024 \
-  --epoch 200 \
-  --log_dir laserline_pointnet2
+  --batch_size 32 \
+  --epoch 200
 ```
 
-#### Evaluation
+### Test
 ```bash
 python test_laserline_classification.py \
   --data_root data/laserline_burr \
-  --gpu 0 \
-  --log_dir laserline_pointnet2 \
+  --log_dir laserline_cls \
   --num_votes 5
 ```
 
-#### Hinweise zu GPU (z. B. RTX 5090)
-- Die Skripte laufen automatisch auf CUDA, wenn verfügbar (`--use_cpu` nicht gesetzt).
-- Für große GPUs kannst du i. d. R. `--batch_size` deutlich erhöhen.
-- Falls du ohne Normalen testen willst: `--disable_normals`.
+### Einzeldatei-Inferenz
+```bash
+python predict_laserline.py \
+  --file /pfad/linie.csv \
+  --log_dir laserline_cls
+```
 
+---
 
-## Part Segmentation (ShapeNet)
-### Data Preparation
-Download alignment **ShapeNet** [here](https://shapenet.cs.stanford.edu/media/shapenetcore_partanno_segmentation_benchmark_v0_normal.zip)  and save in `data/shapenetcore_partanno_segmentation_benchmark_v0_normal/`.
-### Run
-```
-## Check model in ./models 
-## e.g., pointnet2_msg
-python train_partseg.py --model pointnet2_part_seg_msg --normal --log_dir pointnet2_part_seg_msg
-python test_partseg.py --normal --log_dir pointnet2_part_seg_msg
-```
-### Performance
-| Model | Inctance avg IoU| Class avg IoU 
-|--|--|--|
-|PointNet (Official)	|83.7|80.4	
-|PointNet2 (Official)|85.1	|81.9	
-|PointNet (Pytorch)|	84.3	|81.1|	
-|PointNet2_SSG (Pytorch)|	84.9|	81.8	
-|PointNet2_MSG (Pytorch)|	**85.4**|	**82.5**	
+## 2) Segmentierung (Grad-Punkte finden)
 
+### Datenlayout
+Jede Datei enthält Punktlabels:
+- `x,z,label` oder
+- `x,y,z,label`
 
-## Semantic Segmentation (S3DIS)
-### Data Preparation
-Download 3D indoor parsing dataset (**S3DIS**) [here](http://buildingparser.stanford.edu/dataset.html)  and save in `data/s3dis/Stanford3dDataset_v1.2_Aligned_Version/`.
+```text
+data/laserline_seg/
+  train/*.csv
+  test/*.csv
 ```
-cd data_utils
-python collect_indoor3d_data.py
-```
-Processed data will save in `data/stanford_indoor3d/`.
-### Run
-```
-## Check model in ./models 
-## e.g., pointnet2_ssg
-python train_semseg.py --model pointnet2_sem_seg --test_area 5 --log_dir pointnet2_sem_seg
-python test_semseg.py --log_dir pointnet2_sem_seg --test_area 5 --visual
-```
-Visualization results will save in `log/sem_seg/pointnet2_sem_seg/visual/` and you can visualize these .obj file by [MeshLab](http://www.meshlab.net/).
 
-### Performance
-|Model  | Overall Acc |Class avg IoU | Checkpoint 
-|--|--|--|--|
-| PointNet (Pytorch) | 78.9 | 43.7| [40.7MB](log/sem_seg/pointnet_sem_seg) |
-| PointNet2_ssg (Pytorch) | **83.0** | **53.5**| [11.2MB](log/sem_seg/pointnet2_sem_seg) |
+Labelbeispiel:
+- `0 = kein Grad`
+- `1 = Grad`
 
-## Visualization
-### Using show3d_balls.py
+### Training
+```bash
+python train_laserline_segmentation.py \
+  --data_root data/laserline_seg \
+  --log_dir laserline_seg \
+  --num_seg_classes 2 \
+  --num_point 1024 \
+  --batch_size 16 \
+  --epoch 200
 ```
-## build C++ code for visualization
-cd visualizer
-bash build.sh 
-## run one example 
-python show3d_balls.py
-```
-![](/visualizer/pic.png)
-### Using MeshLab
-![](/visualizer/pic2.png)
 
+### Test
+```bash
+python test_laserline_segmentation.py \
+  --data_root data/laserline_seg \
+  --log_dir laserline_seg
+```
 
-## Reference By
-[halimacc/pointnet3](https://github.com/halimacc/pointnet3)<br>
-[fxia22/pointnet.pytorch](https://github.com/fxia22/pointnet.pytorch)<br>
-[charlesq34/PointNet](https://github.com/charlesq34/pointnet) <br>
-[charlesq34/PointNet++](https://github.com/charlesq34/pointnet2)
+---
 
+## Hinweise zur Datenerfassung
 
-## Citation
-If you find this repo useful in your research, please consider citing it and our other works:
-```
-@article{Pytorch_Pointnet_Pointnet2,
-      Author = {Xu Yan},
-      Title = {Pointnet/Pointnet++ Pytorch},
-      Journal = {https://github.com/yanx27/Pointnet_Pointnet2_pytorch},
-      Year = {2019}
-}
-```
-```
-@InProceedings{yan2020pointasnl,
-  title={PointASNL: Robust Point Clouds Processing using Nonlocal Neural Networks with Adaptive Sampling},
-  author={Yan, Xu and Zheng, Chaoda and Li, Zhen and Wang, Sheng and Cui, Shuguang},
-  journal={Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition},
-  year={2020}
-}
-```
-```
-@InProceedings{yan2021sparse,
-  title={Sparse Single Sweep LiDAR Point Cloud Segmentation via Learning Contextual Shape Priors from Scene Completion},
-  author={Yan, Xu and Gao, Jiantao and Li, Jie and Zhang, Ruimao, and Li, Zhen and Huang, Rui and Cui, Shuguang},
-  journal={AAAI Conference on Artificial Intelligence ({AAAI})},
-  year={2021}
-}
-```
-```
-@InProceedings{yan20222dpass,
-      title={2DPASS: 2D Priors Assisted Semantic Segmentation on LiDAR Point Clouds}, 
-      author={Xu Yan and Jiantao Gao and Chaoda Zheng and Chao Zheng and Ruimao Zhang and Shuguang Cui and Zhen Li},
-      year={2022},
-      journal={ECCV}
-}
-```
-## Selected Projects using This Codebase
-* [PointConv: Deep Convolutional Networks on 3D Point Clouds, CVPR'19](https://github.com/Young98CN/pointconv_pytorch)
-* [On Isometry Robustness of Deep 3D Point Cloud Models under Adversarial Attacks, CVPR'20](https://github.com/skywalker6174/3d-isometry-robust)
-* [Label-Efficient Learning on Point Clouds using Approximate Convex Decompositions, ECCV'20](https://github.com/matheusgadelha/PointCloudLearningACD)
-* [PCT: Point Cloud Transformer](https://github.com/MenghaoGuo/PCT)
-* [PSNet: Fast Data Structuring for Hierarchical Deep Learning on Point Cloud](https://github.com/lly007/PointStructuringNet)
-* [Stratified Transformer for 3D Point Cloud Segmentation, CVPR'22](https://github.com/dvlab-research/stratified-transformer)
+- Viele **Grenzfälle** aufnehmen (sehr kleine Grade, verschiedene Prozessfenster).
+- Labelqualität ist wichtiger als Modellkomplexität.
+- Wenn möglich: mehrere Messungen pro Bauteilposition zur Robustheitssteigerung.
