@@ -76,6 +76,81 @@ python test_classification.py --log_dir pointnet2_cls_ssg --num_category 10
 | PointNet2_SSG (Pytorch with normal) |  92.4|
 | PointNet2_MSG (Pytorch with normal) |  **92.8**|
 
+### Lasertriangulation-Use-Case (Keramikoberfläche: IO/NIO bzw. Grad/kein Grad)
+Dieses Repo wurde um einen dedizierten Workflow für **Laserlinien** erweitert, bei denen pro Messlinie nur **X/Z** vorliegen.
+
+#### Was automatisch passiert
+- Aus jeder Datei mit 2 Spalten `(x, z)` wird ein 3D-Punktsatz `(x, y, z)` erzeugt, wobei **`y = 0`** gesetzt wird.
+- Für PointNet++ werden optional Normalen `(nx, ny, nz)` entlang der Linie geschätzt:
+  - Tangente aus lokalen Differenzen
+  - Normale als 90°-Rotation in der X-Z-Ebene
+- Featureformat pro Punkt ist damit: **`[x, y, z, nx, ny, nz]`**.
+
+#### Neue Dateien / Skripte
+- `data_utils/LaserLineDataLoader.py`  
+  Datensatzklasse für train/test-Splits auf Laserlinien mit automatischer Resampling-, Normierungs- und Normalen-Berechnung.
+- `data_utils/prepare_laserline_dataset.py`  
+  Hilfsskript zum Erzeugen eines `train/` und `test/` Splits aus deinen aufgenommenen Klassenordnern.
+- `train_laserline_classification.py`  
+  Training für binäre oder mehrklassige Laserlinien-Klassifikation mit PointNet++.
+- `test_laserline_classification.py`  
+  Evaluation des trainierten Modells.
+
+#### Erwartete Datenstruktur
+```text
+input_root/
+  IO/
+    line_0001.csv
+    line_0002.csv
+  NIO/
+    line_1001.csv
+    line_1002.csv
+```
+Dateien können `.csv`, `.txt`, `.npy` oder `.xyz` sein und enthalten mindestens 2 Spalten (`x,z`) oder 3 Spalten (`x,y,z`).
+
+#### Split erzeugen
+```bash
+python data_utils/prepare_laserline_dataset.py \
+  --input_root /pfad/zu/deinen_rohdaten \
+  --output_root data/laserline_burr \
+  --test_ratio 0.2 \
+  --copy
+```
+
+Danach:
+```text
+data/laserline_burr/
+  train/IO, train/NIO
+  test/IO,  test/NIO
+```
+
+#### Training (PointNet++ SSG, mit Normalen)
+```bash
+python train_laserline_classification.py \
+  --data_root data/laserline_burr \
+  --model pointnet2_cls_ssg \
+  --gpu 0 \
+  --batch_size 32 \
+  --num_point 1024 \
+  --epoch 200 \
+  --log_dir laserline_pointnet2
+```
+
+#### Evaluation
+```bash
+python test_laserline_classification.py \
+  --data_root data/laserline_burr \
+  --gpu 0 \
+  --log_dir laserline_pointnet2 \
+  --num_votes 5
+```
+
+#### Hinweise zu GPU (z. B. RTX 5090)
+- Die Skripte laufen automatisch auf CUDA, wenn verfügbar (`--use_cpu` nicht gesetzt).
+- Für große GPUs kannst du i. d. R. `--batch_size` deutlich erhöhen.
+- Falls du ohne Normalen testen willst: `--disable_normals`.
+
+
 ## Part Segmentation (ShapeNet)
 ### Data Preparation
 Download alignment **ShapeNet** [here](https://shapenet.cs.stanford.edu/media/shapenetcore_partanno_segmentation_benchmark_v0_normal.zip)  and save in `data/shapenetcore_partanno_segmentation_benchmark_v0_normal/`.
