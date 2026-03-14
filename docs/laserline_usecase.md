@@ -1,45 +1,35 @@
-# PointNet++ Anpassung für Lasertriangulations-Linien (Keramik-Gradklassifikation)
+# Laserlinien-Strategie für Graterkennung
 
-## Zielbild
-- **Input je Scanlinie:** Messpunkte in `X` und `Z`.
-- **Klassifikation je Linie:** `IO` (kein Grad) vs. `NIO` (Grad / Materialüberschuss).
-- **Netz:** PointNet++ Klassifikation (`pointnet2_cls_ssg`) mit 6D Features `XYZ + Normalen`.
+## 1) Modellwahl
 
-## Technische Abbildung des Use Cases
-1. **2D-Messlinie -> 3D-Punktwolke:**
-   - `x` bleibt `x`
-   - `z` bleibt `z`
-   - `y` wird auf `0` gesetzt
-2. **Normalenschätzung entlang der Linie:**
-   - Tangente aus Nachbarschaftsdifferenzen
-   - Normalvektor in XZ-Ebene als Rotation der Tangente
-3. **Featurevektor pro Punkt:** `[x, y, z, nx, ny, nz]`
-4. **Fixed-Size Eingabe für PointNet++:** Arc-Length-Resampling auf `num_point` Punkte.
+### Klassifikation
+- Input: komplette Linie
+- Output: `IO` / `NIO`
+- Vorteil: schnelle Gesamtentscheidung
+- Nachteil: keine Lokalisierung des Grats
 
-## Warum diese Abbildung funktioniert
-- PointNet++ nutzt lokale Nachbarschaften (Set Abstraction), daher sind die durch Grad verursachten lokalen Formabweichungen (z. B. kleine Peaks/Schultern) lernbar.
-- Auch bei 1D-Profilen in 3D-Raum ist die Pipeline gültig, solange Geometrie konsistent und normalisiert vorliegt.
+### Semantische Segmentierung (empfohlen als Kernaufgabe)
+- Input: komplette Linie
+- Output pro Punkt: `Grad` / `kein Grad`
+- Vorteil: Lokalisiert das Merkmal, ist besser erklärbar und prozesstauglich
 
-## Datensatzempfehlung
-- Klassenordner sauber trennen: `IO/` und `NIO/`.
-- Möglichst ähnliche Prozessbedingungen in beiden Klassen (Belichtung, Vorschub, Sensorabstand), damit das Netz wirklich den Grad lernt.
-- Auf Klassenbalance achten.
+### Part-Segmentierung
+- Für diesen Use Case i. d. R. **nicht notwendig**.
+- Mehrwert nur bei echten Objektteilen + Objektklassenkontext.
 
-## Trainingshinweise
-- Startkonfiguration:
-  - Modell: `pointnet2_cls_ssg`
-  - `num_point`: 1024
-  - `batch_size`: 32 (bei großer GPU erhöhen)
-  - `epoch`: 200
-- Bei starker Überanpassung: mehr Daten, leichte Geometrieaugmentation, ggf. Early Stopping.
+## 2) Trainingsstrategie
 
-## RTX-5090-Hinweise
-- Skripte laufen automatisch auf CUDA, wenn verfügbar.
-- Höhere Batch-Größen und mehr Worker i. d. R. möglich.
-- Persistente Datenablage (NVMe) verbessert I/O bei vielen Einzeldateien.
+### First choice: From scratch
+- Aufgrund starker Domänenabweichung zu Standard-3D-Datensätzen.
+- Relevante Mikrogeometrie (<1 mm) ist sehr spezifisch für Sensor + Prozess.
 
-## Dateien im Repo
-- `data_utils/LaserLineDataLoader.py`: Einlesen, Resampling, Normierung, Normalen.
-- `data_utils/prepare_laserline_dataset.py`: Split-Generierung.
-- `train_laserline_classification.py`: Training.
-- `test_laserline_classification.py`: Evaluation.
+### Alternative bei Labelmangel
+- In-domain Vortraining auf ungelabelten Laserlinien (self-supervised) und danach Fine-Tuning.
+- Externes ModelNet/ShapeNet-Pretraining nur als optionaler Benchmark, nicht als Standardpfad.
+
+## 3) Operativer Plan
+
+1. Segmentierungsdatensatz aufbauen (`x,z,label`)
+2. Segmentierungsmodell trainieren und evaluieren (mIoU + Confusion Matrix)
+3. Qualitätsmetrik aus Segmentierung ableiten (z. B. Burr-Länge, Max-Höhe in Burr-Bereich)
+4. Optional zusätzliche Linien-Klassifikation als zweite Entscheidungsebene
