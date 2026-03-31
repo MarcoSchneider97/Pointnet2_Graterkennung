@@ -1,0 +1,109 @@
+classification:
+  train_root: data/train
+  test_root: data/test
+  class_aliases:
+    mit_grat: mit_grat
+    mit_Grat: mit_grat
+    ohne_grat: ohne_grat
+    ohne_Grat: ohne_grat
+  split:
+    strategy: trace_grouped
+    trace_regex: "Trace\\d+"
+    val_ratio: 0.2
+    seed: 42
+  loader:
+    recursive: true
+    format: json_xz
+  training:
+    model: pointnet2_cls_ssg
+    num_point: 2048
+    batch_size: 48
+    epoch: 200
+    learning_rate: 0.0008
+    optimizer: Adam
+    decay_rate: 0.0001
+    workers: 8
+    use_normals: true
+    label_smoothing: 0.02
+    log_dir: laserline_pointnet2
+    seed: 42
+    amp: true
+    pin_memory: true
+    persistent_workers: true
+    prefetch_factor: 4
+    allow_tf32: true
+    deterministic: false
+    augmentation:
+      enabled: true
+      normalize_after: true
+      rotate_y:
+        enabled: true
+        max_degrees: 10.0
+      noise:
+        enabled: true
+        sigma: 0.001
+        clip: 0.003
+        axes: [z]
+    normals:
+      smoothing_window: 7
+      tangent_span: 5
+      max_neighbor_angle_degrees: 60.0
+      enforce_same_direction: true
+    early_stopping:
+      enabled: true
+      patience: 20
+      min_delta: 0.001
+  benchmark:
+    default:
+      epoch: 200
+      workers: 8
+      seed: 42
+    profiles:
+      pointnet_cls:
+        num_point: 2048
+        batch_size: 96
+        learning_rate: 0.001
+        label_smoothing: 0.01
+      pointnet2_cls_ssg:
+        num_point: 2048
+        batch_size: 48
+        learning_rate: 0.0008
+        label_smoothing: 0.02
+      pointnet2_cls_msg:
+        num_point: 2048
+        batch_size: 24
+        learning_rate: 0.0006
+        label_smoothing: 0.02
+      pointnet2_cls_ssg_laserline:
+        num_point: 2048
+        batch_size: 40
+        learning_rate: 0.0007
+        label_smoothing: 0.02
+      pointnet2_cls_msg_laserline:
+        num_point: 2048
+        batch_size: 20
+        learning_rate: 0.0005
+        label_smoothing: 0.02
+segmentation:
+  data_root: data/laserline_seg
+  feature_layout: upstream_9d
+  force_zero_y: true
+  training:
+    model: pointnet2_sem_seg
+    num_point: 1024
+    num_seg_classes: 2
+    batch_size: 16
+    epoch: 200
+    learning_rate: 0.001
+    decay_rate: 0.0001
+    workers: 4
+    use_normals: true
+    normals:
+      smoothing_window: 7
+      tangent_span: 5
+      max_neighbor_angle_degrees: 60.0
+      enforce_same_direction: true
+    log_dir: laserline_pointnet2_sem_seg
+runtime:
+  device: cuda
+  gpu: "0"

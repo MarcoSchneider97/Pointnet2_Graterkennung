@@ -7,10 +7,10 @@ from models.pointnet2_utils import PointNetFeaturePropagation, PointNetSetAbstra
 class get_model(nn.Module):
     def __init__(self, num_classes, normal_channel=True):
         super().__init__()
-        in_channel = 6 if normal_channel else 3
+        input_channels = 6 if normal_channel else 3
         self.normal_channel = normal_channel
 
-        self.sa1 = PointNetSetAbstraction(512, 0.05, 32, in_channel, [32, 64, 64], False)
+        self.sa1 = PointNetSetAbstraction(512, 0.05, 32, input_channels + 3, [32, 64, 64], False)
         self.sa2 = PointNetSetAbstraction(128, 0.1, 32, 64 + 3, [64, 128, 128], False)
         self.sa3 = PointNetSetAbstraction(32, 0.2, 32, 128 + 3, [128, 256, 256], False)
         self.sa4 = PointNetSetAbstraction(8, 0.4, 32, 256 + 3, [256, 512, 512], False)
@@ -18,7 +18,7 @@ class get_model(nn.Module):
         self.fp4 = PointNetFeaturePropagation(768, [256, 256])
         self.fp3 = PointNetFeaturePropagation(384, [256, 128])
         self.fp2 = PointNetFeaturePropagation(192, [128, 128])
-        self.fp1 = PointNetFeaturePropagation(128 + in_channel, [128, 128, 128])
+        self.fp1 = PointNetFeaturePropagation(128 + input_channels, [128, 128, 128])
 
         self.conv1 = nn.Conv1d(128, 128, 1)
         self.bn1 = nn.BatchNorm1d(128)

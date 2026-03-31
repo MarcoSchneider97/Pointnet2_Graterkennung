@@ -6,8 +6,15 @@ from typing import List
 import numpy as np
 from torch.utils.data import Dataset
 
-from .geometry import estimate_normals_xz, normalize_xyz
+from .geometry import force_zero_y
 from .io import SUPPORTED_EXTENSIONS
+from .preprocessing import (
+    LEGACY_SEGMENTATION_FEATURE_LAYOUT,
+    UPSTREAM_SEGMENTATION_FEATURE_LAYOUT,
+    build_legacy_segmentation_features,
+    build_upstream_segmentation_features,
+    preprocess_laserline_points,
+)
 
 
 class LaserLineSegmentationDataset(Dataset):
@@ -32,12 +39,16 @@ class LaserLineSegmentationDataset(Dataset):
         num_point: int = 1024,
         use_normals: bool = True,
         num_seg_classes: int = 2,
+        feature_layout: str = UPSTREAM_SEGMENTATION_FEATURE_LAYOUT,
+        normals_config: dict | None = None,
     ):
         self.root = Path(root)
         self.split = split
         self.num_point = num_point
         self.use_normals = use_normals
         self.num_seg_classes = num_seg_classes
+        self.feature_layout = feature_layout
+        self.normals_config = normals_config
 
         split_dir = self.root / split
         if not split_dir.exists():
@@ -72,7 +83,7 @@ class LaserLineSegmentationDataset(Dataset):
             xyz = np.concatenate([x, y, z], axis=1)
             labels = data[:, 2].astype(np.int64)
         elif data.shape[1] >= 4:
-            xyz = data[:, :3]
+            xyz = force_zero_y(data[:, :3])
             labels = data[:, 3].astype(np.int64)
         else:
             raise ValueError(f"File {file_path} must contain x,z,label or x,y,z,label. Got shape {data.shape}")
@@ -90,12 +101,20 @@ class LaserLineSegmentationDataset(Dataset):
         xyz = xyz[source_idx]
         labels = labels[source_idx]
 
-        xyz = normalize_xyz(xyz)
-        if self.use_normals:
-            normals = estimate_normals_xz(xyz)
-            points = np.concatenate([xyz, normals], axis=1).astype(np.float32)
+        result = preprocess_laserline_points(
+            xyz,
+            num_point=self.num_point,
+            augmentation_config=None,
+            normals_config=self.normals_config,
+            apply_augmentation=False,
+            resample=False,
+        )
+        if self.feature_layout == UPSTREAM_SEGMENTATION_FEATURE_LAYOUT:
+            points = build_upstream_segmentation_features(result)
+        elif self.feature_layout == LEGACY_SEGMENTATION_FEATURE_LAYOUT:
+            points = build_legacy_segmentation_features(result, use_normals=self.use_normals)
         else:
-            points = xyz.astype(np.float32)
+            raise ValueError(f"Unsupported segmentation feature_layout: {self.feature_layout}")
 
         labels = np.clip(labels, 0, self.num_seg_classes - 1).astype(np.int64)
         return points, labels

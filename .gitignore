@@ -112,3 +112,8 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# Local datasets and training artifacts
+data/
+log/
+debug/

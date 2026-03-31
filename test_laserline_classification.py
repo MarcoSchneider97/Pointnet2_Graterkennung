@@ -1,34 +1,50 @@
-"""Evaluation script for laser line burr classification with PointNet++."""
+"""Evaluation script for laser line burr classification with PointNet models."""
+
+from __future__ import annotations
+
+from runtime_bootstrap import bootstrap_python_runtime
+
+bootstrap_python_runtime()
 
 import argparse
-import importlib
 import logging
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from laserline.config import coalesce, load_config, resolve_split_root
 from laserline.dataset import LaserLineDataset
+from laserline.model_registry import UPSTREAM_COMMIT, instantiate_model, validate_model_name, validate_num_point
+from laserline.preprocessing import merge_normals_config
+from laserline.reporting import classification_metrics_from_confusion, write_confusion_matrix_csv, write_json
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = BASE_DIR
-sys.path.append(os.path.join(ROOT_DIR, "models"))
+sys.path.append(str(ROOT_DIR / "models"))
 
 
 def parse_args():
     parser = argparse.ArgumentParser("Laser line burr classification testing")
-    parser.add_argument("--data_root", type=str, default="data/laserline_burr", help="dataset root folder")
-    parser.add_argument("--use_cpu", action="store_true", default=False, help="use CPU mode")
-    parser.add_argument("--gpu", type=str, default="0", help="GPU id")
-    parser.add_argument("--batch_size", type=int, default=32, help="batch size")
-    parser.add_argument("--num_point", type=int, default=1024, help="number of points per line")
+    parser.add_argument("--config", type=str, default="config.yaml", help="path to YAML config")
+    parser.add_argument(
+        "--data_root",
+        type=str,
+        default=None,
+        help="backward-compatible root containing train/test or the direct test split root",
+    )
+    parser.add_argument("--use_cpu", action="store_true", default=None, help="force CPU mode")
+    parser.add_argument("--gpu", type=str, default=None, help="GPU id")
+    parser.add_argument("--batch_size", type=int, default=None, help="batch size")
+    parser.add_argument("--num_point", type=int, default=None, help="number of points per line")
     parser.add_argument("--log_dir", type=str, required=True, help="experiment root name under log/classification")
-    parser.add_argument("--disable_normals", action="store_true", default=False, help="disable normal features")
+    parser.add_argument("--disable_normals", action="store_true", default=None, help="disable normal features")
     parser.add_argument("--num_votes", type=int, default=3, help="aggregate scores with voting")
-    parser.add_argument("--workers", type=int, default=4, help="dataloader workers")
+    parser.add_argument("--workers", type=int, default=None, help="dataloader workers")
     return parser.parse_args()
 
 
@@ -56,8 +72,8 @@ def evaluate(model, loader, device, num_class, vote_num=1):
                 class_acc[cat, 0] += classacc.item() / float(points[cls_mask].size()[0])
                 class_acc[cat, 1] += 1
 
-            for t, p in zip(target.cpu().numpy().tolist(), pred_choice.cpu().numpy().tolist()):
-                conf[t, p] += 1
+            for target_idx, pred_idx in zip(target.cpu().numpy().tolist(), pred_choice.cpu().numpy().tolist()):
+                conf[target_idx, pred_idx] += 1
 
             correct = pred_choice.eq(target.long().data).cpu().sum()
             mean_correct.append(correct.item() / float(points.size()[0]))
@@ -66,43 +82,138 @@ def evaluate(model, loader, device, num_class, vote_num=1):
     return float(np.mean(mean_correct)), float(np.mean(class_acc[:, 2])), conf
 
 
-def main(args):
-    args.use_normals = not args.disable_normals
-    os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
-    device = torch.device("cpu" if args.use_cpu or not torch.cuda.is_available() else "cuda")
+def torch_runtime_diagnostics() -> dict[str, object]:
+    diagnostics: dict[str, object] = {
+        "python_executable": sys.executable,
+        "torch_file": torch.__file__,
+        "torch_version": torch.__version__,
+        "torch_cuda_version": torch.version.cuda,
+        "cuda_available": torch.cuda.is_available(),
+        "conda_prefix": os.environ.get("CONDA_PREFIX"),
+        "conda_default_env": os.environ.get("CONDA_DEFAULT_ENV"),
+    }
+    if torch.cuda.is_available():
+        diagnostics["cuda_device_name"] = torch.cuda.get_device_name(0)
+        diagnostics["cuda_device_count"] = torch.cuda.device_count()
+    return diagnostics
 
-    experiment_dir = os.path.join("log", "classification", args.log_dir)
+
+def resolve_device(*, use_cpu: bool, requested_device: str) -> tuple[torch.device, str | None]:
+    if use_cpu or requested_device == "cpu":
+        return torch.device("cpu"), None
+    if requested_device == "cuda":
+        if not torch.cuda.is_available():
+            return torch.device("cpu"), (
+                "CUDA was requested but is not available in the active Python runtime. "
+                "Falling back to CPU.\n"
+                f"Diagnostics: {torch_runtime_diagnostics()}"
+            )
+        return torch.device("cuda"), None
+    raise ValueError(f"Unsupported runtime.device value: {requested_device}")
+
+
+def main(args):
+    config = load_config(args.config)
+    classification_cfg = config.get("classification", {})
+    training_cfg = classification_cfg.get("training", {})
+    loader_cfg = classification_cfg.get("loader", {})
+    split_cfg = classification_cfg.get("split", {})
+    runtime_cfg = config.get("runtime", {})
+
+    test_root = resolve_split_root(
+        data_root=args.data_root,
+        explicit_root=None,
+        config_root=classification_cfg["test_root"],
+        split_name="test",
+    )
+    requested_device = str(runtime_cfg.get("device", "cuda")).lower()
+    use_cpu = requested_device == "cpu" if args.use_cpu is None else args.use_cpu
+    gpu = str(coalesce(args.gpu, runtime_cfg.get("gpu", "0")))
+
+    os.environ["CUDA_VISIBLE_DEVICES"] = gpu
+    device, device_warning = resolve_device(use_cpu=use_cpu, requested_device=requested_device)
+
+    experiment_dir = Path("log") / "classification" / args.log_dir
+    checkpoint_path = experiment_dir / "checkpoints" / "best_model.pth"
+    test_metrics_path = experiment_dir / "test_metrics.json"
+    confusion_matrix_path = experiment_dir / "confusion_matrix.csv"
+    checkpoint = torch.load(checkpoint_path, map_location=device)
+
+    classes = checkpoint.get("classes")
+    model_name = checkpoint.get("model_name")
+    if model_name is None:
+        model_name = os.listdir(experiment_dir / "logs")[0].split(".")[0]
+    model_name = validate_model_name(model_name, task="classification")
+    use_normals = checkpoint.get("use_normals", training_cfg.get("use_normals", True))
+    if args.disable_normals is not None:
+        use_normals = not args.disable_normals
+    normals_config = merge_normals_config(checkpoint.get("normals_config", training_cfg.get("normals")))
+    num_point = validate_num_point(
+        model_name,
+        int(coalesce(args.num_point, checkpoint.get("num_point"), training_cfg.get("num_point", 1024))),
+    )
+    batch_size = int(coalesce(args.batch_size, training_cfg.get("batch_size", 32)))
+    workers = int(coalesce(args.workers, training_cfg.get("workers", 4)))
+
     logger = logging.getLogger("LaserLineEval")
     logger.setLevel(logging.INFO)
     logger.handlers.clear()
+    logger.addHandler(logging.FileHandler(str(experiment_dir / "logs" / f"{model_name}_eval.txt")))
     logger.addHandler(logging.StreamHandler(sys.stdout))
 
-    def log(msg):
-        logger.info(msg)
+    def log(message):
+        logger.info(message)
 
-    test_dataset = LaserLineDataset(root=args.data_root, split="test", num_point=args.num_point, use_normals=args.use_normals)
+    test_dataset = LaserLineDataset(
+        root=str(test_root),
+        split=None,
+        num_point=num_point,
+        use_normals=use_normals,
+        recursive=bool(loader_cfg.get("recursive", True)),
+        class_aliases=classification_cfg.get("class_aliases", {}),
+        trace_regex=str(split_cfg.get("trace_regex", r"Trace\d+")),
+        class_names=classes,
+        normals_config=normals_config,
+    )
     test_loader = DataLoader(
         test_dataset,
-        batch_size=args.batch_size,
+        batch_size=batch_size,
         shuffle=False,
-        num_workers=args.workers,
+        num_workers=workers,
         pin_memory=(device.type == "cuda"),
     )
     num_class = test_dataset.get_num_classes()
 
-    model_name = os.listdir(os.path.join(experiment_dir, "logs"))[0].split(".")[0]
-    model_module = importlib.import_module(model_name)
-    classifier = model_module.get_model(num_class, normal_channel=args.use_normals).to(device)
-
-    checkpoint_path = os.path.join(experiment_dir, "checkpoints", "best_model.pth")
-    checkpoint = torch.load(checkpoint_path, map_location=device)
+    classifier = instantiate_model(
+        model_name,
+        num_classes=num_class,
+        use_normals=use_normals,
+    ).to(device)
     classifier.load_state_dict(checkpoint["model_state_dict"])
 
     instance_acc, class_acc, conf = evaluate(classifier, test_loader, device, num_class, vote_num=args.num_votes)
+    metric_payload = classification_metrics_from_confusion(conf, test_dataset.get_class_names())
+    metric_payload.update(
+        {
+            "model_name": model_name,
+            "upstream_commit": checkpoint.get("upstream_commit", UPSTREAM_COMMIT),
+            "class_accuracy": class_acc,
+            "checkpoint_path": str(checkpoint_path.resolve()),
+            "resolved_config_path": checkpoint.get("resolved_config_path"),
+            "vote_num": args.num_votes,
+        }
+    )
+    write_confusion_matrix_csv(confusion_matrix_path, conf, test_dataset.get_class_names())
+    write_json(test_metrics_path, metric_payload)
+    log(f"Runtime diagnostics: {torch_runtime_diagnostics()}")
+    if device_warning:
+        log(device_warning)
+    log(f"Test root: {test_root}")
+    log(f"Classes: {test_dataset.get_class_names()}")
     log(f"Test instance accuracy: {instance_acc:.4f}")
     log(f"Test class accuracy: {class_acc:.4f}")
-    log(f"Classes: {test_dataset.get_class_names()}")
     log(f"Confusion matrix:\n{conf}")
+    log(f"Saved test metrics to {test_metrics_path}")
 
 
 if __name__ == "__main__":
