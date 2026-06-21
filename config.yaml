@@ -13,7 +13,7 @@ classification:
     seed: 42
   loader:
     recursive: true
-    format: json_xz
+    format: json_xz_or_sensor_profile
   training:
     model: pointnet2_cls_ssg
     num_point: 2048

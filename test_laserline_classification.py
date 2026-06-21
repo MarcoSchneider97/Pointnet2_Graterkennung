@@ -18,7 +18,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from laserline.config import coalesce, load_config, resolve_split_root
-from laserline.dataset import LaserLineDataset
+from laserline.dataset import LaserLineDataset, discover_classification_samples_from_roots
 from laserline.model_registry import UPSTREAM_COMMIT, instantiate_model, validate_model_name, validate_num_point
 from laserline.preprocessing import merge_normals_config
 from laserline.reporting import classification_metrics_from_confusion, write_confusion_matrix_csv, write_json
@@ -112,6 +112,28 @@ def resolve_device(*, use_cpu: bool, requested_device: str) -> tuple[torch.devic
     raise ValueError(f"Unsupported runtime.device value: {requested_device}")
 
 
+def resolve_config_roots(
+    *,
+    data_root: str | None,
+    configured_root: str | Path | None,
+    configured_roots: list[str] | None,
+    split_name: str,
+) -> list[Path]:
+    if data_root is not None:
+        root = resolve_split_root(
+            data_root=data_root,
+            explicit_root=None,
+            config_root=data_root,
+            split_name=split_name,
+        )
+        return [root]
+    if configured_roots:
+        return [Path(root) for root in configured_roots]
+    if configured_root is None:
+        raise ValueError(f"Missing classification.{split_name}_root or classification.{split_name}_roots in config.")
+    return [Path(configured_root)]
+
+
 def main(args):
     config = load_config(args.config)
     classification_cfg = config.get("classification", {})
@@ -120,10 +142,10 @@ def main(args):
     split_cfg = classification_cfg.get("split", {})
     runtime_cfg = config.get("runtime", {})
 
-    test_root = resolve_split_root(
+    test_roots = resolve_config_roots(
         data_root=args.data_root,
-        explicit_root=None,
-        config_root=classification_cfg["test_root"],
+        configured_root=classification_cfg.get("test_root"),
+        configured_roots=classification_cfg.get("test_roots"),
         split_name="test",
     )
     requested_device = str(runtime_cfg.get("device", "cuda")).lower()
@@ -164,14 +186,21 @@ def main(args):
     def log(message):
         logger.info(message)
 
+    test_samples = discover_classification_samples_from_roots(
+        test_roots,
+        class_aliases=classification_cfg.get("class_aliases", {}),
+        recursive=bool(loader_cfg.get("recursive", True)),
+        trace_regex=str(split_cfg.get("trace_regex", r"Trace\d+")),
+        class_source=str(loader_cfg.get("class_source", "directory")),
+        class_names=classification_cfg.get("class_names"),
+        exclude_roots=loader_cfg.get("exclude_roots", []),
+        progress_label="test discovery",
+        progress_every=int(loader_cfg.get("progress_every", 5000)),
+    )
     test_dataset = LaserLineDataset(
-        root=str(test_root),
-        split=None,
         num_point=num_point,
         use_normals=use_normals,
-        recursive=bool(loader_cfg.get("recursive", True)),
-        class_aliases=classification_cfg.get("class_aliases", {}),
-        trace_regex=str(split_cfg.get("trace_regex", r"Trace\d+")),
+        samples=test_samples,
         class_names=classes,
         normals_config=normals_config,
     )
@@ -208,7 +237,7 @@ def main(args):
     log(f"Runtime diagnostics: {torch_runtime_diagnostics()}")
     if device_warning:
         log(device_warning)
-    log(f"Test root: {test_root}")
+    log(f"Test roots: {test_roots}")
     log(f"Classes: {test_dataset.get_class_names()}")
     log(f"Test instance accuracy: {instance_acc:.4f}")
     log(f"Test class accuracy: {class_acc:.4f}")

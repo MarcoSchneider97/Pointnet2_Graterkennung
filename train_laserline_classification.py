@@ -25,7 +25,7 @@ from tqdm import tqdm
 from laserline.augmentation import merge_augmentation_config
 from laserline.classification_split import split_samples_by_trace, write_split_manifest
 from laserline.config import coalesce, deep_copy_config, load_config, resolve_split_root, save_config
-from laserline.dataset import LaserLineDataset, discover_classification_samples
+from laserline.dataset import LaserLineDataset, discover_classification_samples_from_roots
 from laserline.model_registry import (
     UPSTREAM_COMMIT,
     instantiate_model,
@@ -181,6 +181,28 @@ def seed_worker(worker_id: int) -> None:
     random.seed(worker_seed)
 
 
+def resolve_config_roots(
+    *,
+    data_root: str | None,
+    configured_root: str | Path | None,
+    configured_roots: list[str] | None,
+    split_name: str,
+) -> list[Path]:
+    if data_root is not None:
+        root = resolve_split_root(
+            data_root=data_root,
+            explicit_root=None,
+            config_root=data_root,
+            split_name=split_name,
+        )
+        return [root]
+    if configured_roots:
+        return [Path(root) for root in configured_roots]
+    if configured_root is None:
+        raise ValueError(f"Missing classification.{split_name}_root or classification.{split_name}_roots in config.")
+    return [Path(configured_root)]
+
+
 def resolve_settings(args):
     config = load_config(args.config)
     classification_cfg = config.get("classification", {})
@@ -194,18 +216,19 @@ def resolve_settings(args):
     if split_cfg.get("strategy", "trace_grouped") != "trace_grouped":
         raise ValueError("Only 'trace_grouped' classification validation splits are supported.")
 
-    train_root = resolve_split_root(
+    train_roots = resolve_config_roots(
         data_root=args.data_root,
-        explicit_root=None,
-        config_root=classification_cfg["train_root"],
+        configured_root=classification_cfg.get("train_root"),
+        configured_roots=classification_cfg.get("train_roots"),
         split_name="train",
     )
-    test_root = resolve_split_root(
+    test_roots = resolve_config_roots(
         data_root=args.data_root,
-        explicit_root=None,
-        config_root=classification_cfg["test_root"],
+        configured_root=classification_cfg.get("test_root"),
+        configured_roots=classification_cfg.get("test_roots"),
         split_name="test",
     )
+    exclude_roots = [Path(path) for path in loader_cfg.get("exclude_roots", [])]
 
     use_normals = training_cfg.get("use_normals", True) if args.disable_normals is None else not args.disable_normals
     requested_device = str(runtime_cfg.get("device", "cuda")).lower()
@@ -228,10 +251,16 @@ def resolve_settings(args):
     resolved = {
         "config": config,
         "config_path": str(Path(args.config).resolve()),
-        "train_root": train_root,
-        "test_root": test_root,
+        "train_root": train_roots[0],
+        "train_roots": train_roots,
+        "test_root": test_roots[0],
+        "test_roots": test_roots,
         "class_aliases": classification_cfg.get("class_aliases", {}),
+        "class_names": classification_cfg.get("class_names"),
         "recursive": bool(loader_cfg.get("recursive", True)),
+        "class_source": str(loader_cfg.get("class_source", "directory")),
+        "exclude_roots": exclude_roots,
+        "progress_every": int(loader_cfg.get("progress_every", 5000)),
         "trace_regex": str(split_cfg.get("trace_regex", r"Trace\d+")),
         "val_ratio": float(split_cfg.get("val_ratio", 0.2)),
         "seed": seed,
@@ -270,7 +299,12 @@ def build_resolved_run_config(settings: dict[str, object]) -> dict[str, object]:
     config = deep_copy_config(settings["config"])
     config["classification"]["train_root"] = str(settings["train_root"])
     config["classification"]["test_root"] = str(settings["test_root"])
+    config["classification"]["train_roots"] = [str(root) for root in settings["train_roots"]]
+    config["classification"]["test_roots"] = [str(root) for root in settings["test_roots"]]
     config["classification"]["loader"]["recursive"] = settings["recursive"]
+    config["classification"]["loader"]["class_source"] = settings["class_source"]
+    config["classification"]["loader"]["exclude_roots"] = [str(root) for root in settings["exclude_roots"]]
+    config["classification"]["loader"]["progress_every"] = settings["progress_every"]
     config["classification"]["split"]["strategy"] = "trace_grouped"
     config["classification"]["split"]["trace_regex"] = settings["trace_regex"]
     config["classification"]["split"]["val_ratio"] = settings["val_ratio"]
@@ -342,11 +376,16 @@ def main(args):
     def log(message):
         logger.info(message)
 
-    discovered_samples = discover_classification_samples(
-        settings["train_root"],
+    discovered_samples = discover_classification_samples_from_roots(
+        settings["train_roots"],
         class_aliases=settings["class_aliases"],
         recursive=settings["recursive"],
         trace_regex=settings["trace_regex"],
+        class_source=settings["class_source"],
+        class_names=settings["class_names"],
+        exclude_roots=settings["exclude_roots"],
+        progress_label="train discovery",
+        progress_every=settings["progress_every"],
     )
     class_names = sorted({sample.canonical_class for sample in discovered_samples})
     train_samples, val_samples, split_manifest = split_samples_by_trace(
@@ -387,8 +426,8 @@ def main(args):
         log(device_warning)
     log(f"Classes ({num_class}): {train_dataset.get_class_names()}")
     log(f"Train samples: {len(train_dataset)}, Val samples: {len(val_dataset)}")
-    log(f"Train root: {settings['train_root']}")
-    log(f"Holdout test root: {settings['test_root']}")
+    log(f"Train roots: {settings['train_roots']}")
+    log(f"Holdout test roots: {settings['test_roots']}")
     log(f"AMP enabled: {settings['amp']} (requested: {settings['amp_requested']})")
     if settings["amp_reason"]:
         log(settings["amp_reason"])

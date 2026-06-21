@@ -117,7 +117,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
 }
 
 CLASSIFICATION_MODELS = tuple(spec.name for spec in MODEL_SPECS.values() if spec.task == "classification")
-BENCHMARK_CLASSIFICATION_MODELS = ("pointnet_cls", "pointnet2_cls_ssg", "pointnet2_cls_msg")
+BENCHMARK_CLASSIFICATION_MODELS = CLASSIFICATION_MODELS
 SEGMENTATION_MODELS = tuple(spec.name for spec in MODEL_SPECS.values() if spec.task == "segmentation")
 
 

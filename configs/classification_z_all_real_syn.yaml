@@ -1,0 +1,90 @@
+classification:
+  train_roots:
+    - '\\sz-fileserver\18_MT_Gruppe_Robotik\HiWi\Anil Erman\01_POINTNET2_FOLDER\0_DATA\Real_Data\Labelled_7D'
+    - '\\sz-fileserver\18_MT_Gruppe_Robotik\HiWi\Anil Erman\01_POINTNET2_FOLDER\0_DATA\Syn_Data\Labelled_7D'
+  test_roots:
+    - '\\sz-fileserver\18_MT_Gruppe_Robotik\HiWi\Anil Erman\01_POINTNET2_FOLDER\0_DATA\Real_Data\Labelled_7D'
+    - '\\sz-fileserver\18_MT_Gruppe_Robotik\HiWi\Anil Erman\01_POINTNET2_FOLDER\0_DATA\Syn_Data\Labelled_7D'
+  class_names: [mit_grat, ohne_grat]
+  class_aliases:
+    mit_grat: mit_grat
+    mit_Grat: mit_grat
+    ohne_grat: ohne_grat
+    ohne_Grat: ohne_grat
+  split:
+    strategy: trace_grouped
+    trace_regex: "(?:unbearbeitet|bearbeitet)_Trace\\d+|Artis_Trace\\d+|Trace\\d+|CAD_mit_Grat_\\d+_\\d+|Synthetischer_Grat_ohne_Grat_\\d+"
+    val_ratio: 0.2
+    seed: 42
+  loader:
+    recursive: true
+    format: labelled_7d_npy
+    class_source: path
+    progress_every: 5000
+    exclude_roots:
+      - '\\sz-fileserver\18_MT_Gruppe_Robotik\HiWi\Anil Erman\01_POINTNET2_FOLDER\0_DATA\Syn_Data\Labelled_7D\syn_11k_5perspective_high_noice'
+  training:
+    model: pointnet2_cls_ssg
+    num_point: 2048
+    batch_size: 48
+    epoch: 200
+    learning_rate: 0.0008
+    optimizer: Adam
+    decay_rate: 0.0001
+    workers: 8
+    use_normals: true
+    label_smoothing: 0.02
+    log_dir: z_all_real_syn_pointnet2
+    seed: 42
+    amp: true
+    pin_memory: true
+    persistent_workers: true
+    prefetch_factor: 4
+    allow_tf32: true
+    deterministic: false
+    augmentation:
+      enabled: true
+      normalize_after: true
+      rotate_y:
+        enabled: true
+        max_degrees: 10.0
+      noise:
+        enabled: true
+        sigma: 0.001
+        clip: 0.003
+        axes: [z]
+    normals:
+      smoothing_window: 7
+      tangent_span: 5
+      max_neighbor_angle_degrees: 60.0
+      enforce_same_direction: true
+    early_stopping:
+      enabled: true
+      patience: 20
+      min_delta: 0.001
+  benchmark:
+    skip_test: true
+    models: [pointnet_cls, pointnet2_cls_ssg, pointnet2_cls_msg]
+    default:
+      epoch: 200
+      workers: 8
+      seed: 42
+    profiles:
+      pointnet_cls:
+        num_point: 2048
+        batch_size: 96
+        learning_rate: 0.001
+        label_smoothing: 0.01
+      pointnet2_cls_ssg:
+        num_point: 2048
+        batch_size: 48
+        learning_rate: 0.0008
+        label_smoothing: 0.02
+      pointnet2_cls_msg:
+        num_point: 2048
+        batch_size: 24
+        learning_rate: 0.0006
+        label_smoothing: 0.02
+runtime:
+  device: cuda
+  gpu: "0"

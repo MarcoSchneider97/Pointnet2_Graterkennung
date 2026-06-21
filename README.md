@@ -89,6 +89,8 @@ data/
 - `train` wird beim Training intern in `train + val` gesplittet
 - der Split erfolgt gruppiert nach `Trace...`
 - `test` bleibt ein echter Holdout
+- Klassifikations-JSONs duerfen entweder `X`/`Z`-Arrays enthalten oder Sensor-Exports mit `profile_points_sensor_mm` und optionaler `valid_mask`
+- Bei Sensor-Exports wird die bestaetigte Konvention `Z = sensor_local_z` verwendet; `Y` wird wie bei allen Laserlinien auf `0` gesetzt
 
 ### Semantic Segmentation
 
@@ -216,7 +218,7 @@ Einzeldatei-Inferenz:
 python predict_laserline.py --config config.yaml --log_dir laserline_pointnet2 --file data/test/mit_Grat/scan.json
 ```
 
-Benchmark aller drei Klassifikationsmodelle:
+Benchmark aller Klassifikationsvarianten:
 
 ```powershell
 python benchmark_classification_models.py --config config.yaml --benchmark_name cls_benchmark_001
@@ -227,10 +229,12 @@ Der Runner startet nacheinander:
 - `pointnet_cls`
 - `pointnet2_cls_ssg`
 - `pointnet2_cls_msg`
+- `pointnet2_cls_ssg_laserline`
+- `pointnet2_cls_msg_laserline`
 
 Die modellabhaengigen Trainingsparameter dafuer liegen in `classification.benchmark.profiles` in [config.yaml](config.yaml).
 
-Projektoptimierte Laserline-Varianten kannst du gezielt so benchmarken:
+Nur die projektoptimierten Laserline-Varianten kannst du gezielt so benchmarken:
 
 ```powershell
 python benchmark_classification_models.py --config config.yaml --benchmark_name laserline_tuned --models pointnet2_cls_ssg_laserline,pointnet2_cls_msg_laserline
@@ -248,6 +252,57 @@ Validierter Stand auf dem aktuellen Datensatz:
 | `pointnet2_cls_msg_laserline` | 17 | 0.9810 | 0.9941 | 0.9941 |
 
 Aktuelle Empfehlung fuer die Klassifikation auf der vorhandenen Laserlinien-Datenbasis: `pointnet2_cls_msg_laserline`.
+
+## Aktueller 7D-Benchmark 2026-06-17
+
+Die aktuellen 7D-Trainingsconfigs liegen unter [configs/](configs):
+
+- `classification_z_all_real_syn.yaml`
+- `classification_z_real_only.yaml`
+- `classification_z_syn_only.yaml`
+
+Trainiert wurden jeweils:
+
+- `pointnet_cls`
+- `pointnet2_cls_ssg`
+- `pointnet2_cls_msg`
+
+Quelle:
+
+```text
+\\sz-fileserver\18_MT_Gruppe_Robotik\HiWi\Anil Erman\01_POINTNET2_FOLDER\0_DATA
+```
+
+Die 7D-Dateien haben das Format `x,y,z,nx,ny,nz,label`. Fuer die Klassifikation werden `x,y,z` geladen, auf `y=0` gezwungen, auf `2048` Punkte resampelt, auf Unit-Radius normalisiert und Normalen anschliessend neu berechnet.
+
+Training/Validation-Splits:
+
+| Trainingspool | Train | Validation | separater Test im Benchmark |
+|---|---:|---:|---:|
+| Real+Syn | 60.728 | 28.111 | 0 |
+| Real-only | 28.380 | 9.942 | 0 |
+| Syn-only | 40.407 | 10.110 | 0 |
+
+AOV-Test `25mms_27,5N`:
+
+- `vorher.npy`: 799 Linien, erwartet `mit_grat`
+- `nachher.npy`: 800 Linien, erwartet `ohne_grat`
+
+| Training | Modell | Train Acc | Val Acc | AOV Acc | vorher richtig | nachher richtig |
+|---|---|---:|---:|---:|---:|---:|
+| Real+Syn | pointnet | 99.75% | 94.40% | 87.74% | 91.49% | 84.00% |
+| Real+Syn | pointnet2 SSG | 99.95% | 96.74% | 80.11% | 94.62% | 65.62% |
+| Real+Syn | pointnet2 MSG | 99.91% | 98.86% | 69.29% | 97.37% | 41.25% |
+| Real-only | pointnet | 99.46% | 99.44% | 50.03% | 0.00% | 100.00% |
+| Real-only | pointnet2 SSG | 99.65% | 99.84% | **95.00%** | 91.11% | 98.88% |
+| Real-only | pointnet2 MSG | 99.58% | 99.24% | 77.80% | 95.87% | 59.75% |
+| Syn-only | pointnet | 99.43% | 100.00% | 73.05% | 46.06% | 100.00% |
+| Syn-only | pointnet2 SSG | 99.82% | 100.00% | 86.05% | 80.98% | 91.12% |
+| Syn-only | pointnet2 MSG | 98.32% | 99.98% | 90.18% | 93.49% | 86.88% |
+
+Aktuelle Empfehlung fuer den AOV-Test: **Real-only + `pointnet2_cls_ssg`**. Dieses Modell ist auf `25mms_27,5N` am besten balanciert (`95.00%` Accuracy, `94.99%` Macro-F1).
+
+Eine ausfuehrliche Uebersicht mit Datensatz-Specs, Cross-Domain-Tests, IO-Check und Artefaktpfaden steht in [docs/classification_benchmark_summary_20260617.md](docs/classification_benchmark_summary_20260617.md).
 
 ## Semantic Segmentation
 
@@ -303,7 +358,7 @@ Die Tests decken jetzt ab:
 - `Trace`-basierter `train/val`-Split
 - erzwungenes `y=0`
 - Upstream-Hash-Paritaet fuer die sechs Standardmodelle und Utilities
-- End-to-End-Smoke-Tests fuer alle drei Klassifikationsmodelle
+- End-to-End-Smoke-Tests fuer die Standard-Klassifikationsmodelle
 - End-to-End-Smoke-Tests fuer alle vier Segmentierungsoptionen
 - Forward-/Shape-Smoke-Tests fuer alle Modellvarianten
 - Viewer- und Benchmark-CLI-Smoke-Tests

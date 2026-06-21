@@ -94,6 +94,8 @@ def test_classification_benchmark_runner_writes_summary(synthetic_config: Path) 
                 str(synthetic_config),
                 "--benchmark_name",
                 benchmark_name,
+                "--models",
+                "pointnet_cls,pointnet2_cls_ssg,pointnet2_cls_msg",
                 "--use_cpu",
             ],
             cwd=REPO_ROOT,

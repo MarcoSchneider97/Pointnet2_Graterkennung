@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 import torch
 
-from laserline.model_registry import get_model_spec, instantiate_model, resolve_amp_enabled
+from laserline.model_registry import (
+    BENCHMARK_CLASSIFICATION_MODELS,
+    CLASSIFICATION_MODELS,
+    get_model_spec,
+    instantiate_model,
+    resolve_amp_enabled,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -67,3 +73,7 @@ def test_laserline_pointnet2_variants_disable_amp_automatically() -> None:
     enabled, reason = resolve_amp_enabled("pointnet2_cls_ssg", requested_amp=True)
     assert enabled is True
     assert reason is None
+
+
+def test_benchmark_default_includes_all_classification_variants() -> None:
+    assert BENCHMARK_CLASSIFICATION_MODELS == CLASSIFICATION_MODELS

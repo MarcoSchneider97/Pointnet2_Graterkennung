@@ -9,6 +9,8 @@ from typing import Iterable
 
 from .dataset import LaserLineSample
 
+MAX_EXACT_VALIDATION_GROUPS = 24
+
 
 def _sort_key(sample: LaserLineSample) -> tuple[str, str, str]:
     return (sample.canonical_class, sample.trace_id, str(sample.source_path))
@@ -49,6 +51,13 @@ def _select_validation_groups(
     total_count = sum(len(samples) for _, samples in group_items)
     target_samples = total_count * val_ratio
     target_group_count = max(1, round(len(group_items) * val_ratio))
+    target_group_count = min(target_group_count, len(group_items) - 1)
+
+    if len(group_items) > MAX_EXACT_VALIDATION_GROUPS:
+        selected_groups = {group_id for group_id, _ in group_items[:target_group_count]}
+        if not selected_groups:
+            raise RuntimeError(f"Unable to derive a validation split for class '{class_name}'.")
+        return selected_groups
 
     best_indices: tuple[int, ...] | None = None
     best_score: tuple[float, int, tuple[int, ...]] | None = None

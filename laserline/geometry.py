@@ -127,6 +127,16 @@ def _enforce_normal_continuity(
     return _normalize_vectors(consistent)
 
 
+def _orient_normals_to_positive_z(normals: np.ndarray) -> np.ndarray:
+    if normals.shape[0] == 0:
+        return normals.astype(np.float32)
+
+    mean_normal = np.mean(normals, axis=0)
+    if float(mean_normal[2]) < 0.0:
+        return (-normals).astype(np.float32)
+    return normals.astype(np.float32)
+
+
 def estimate_normals_xz(
     points: np.ndarray,
     *,
@@ -151,8 +161,10 @@ def estimate_normals_xz(
     normals[:, 1] = 0.0
     normals[:, 2] = tangents[:, 0]
     normals = _normalize_vectors(normals)
-    return _enforce_normal_continuity(
+    normals = _enforce_normal_continuity(
         normals,
         max_neighbor_angle_degrees=max_neighbor_angle_degrees,
         enforce_same_direction=enforce_same_direction,
     )
+    # Laserline classification expects a canonical sensor-facing normal direction.
+    return _orient_normals_to_positive_z(normals)

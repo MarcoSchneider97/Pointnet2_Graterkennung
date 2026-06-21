@@ -25,7 +25,12 @@ def parse_args():
     parser = argparse.ArgumentParser("Benchmark classification models")
     parser.add_argument("--config", type=str, default="config.yaml", help="path to YAML config")
     parser.add_argument("--benchmark_name", type=str, default=None, help="benchmark folder name")
-    parser.add_argument("--models", type=str, default=None, help="comma-separated classification models to run; defaults to the 3 standard baselines")
+    parser.add_argument(
+        "--models",
+        type=str,
+        default=None,
+        help="comma-separated classification models to run; defaults to all classification variants",
+    )
     parser.add_argument("--use_cpu", action="store_true", default=False, help="force CPU mode")
     parser.add_argument("--gpu", type=str, default=None, help="GPU id")
     parser.add_argument("--epoch", type=int, default=None, help="override epochs")
@@ -35,6 +40,7 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=None, help="override seed")
     parser.add_argument("--learning_rate", type=float, default=None, help="override learning rate")
     parser.add_argument("--label_smoothing", type=float, default=None, help="override label smoothing")
+    parser.add_argument("--skip_test", action="store_true", default=False, help="skip holdout evaluation after training")
     return parser.parse_args()
 
 
@@ -81,8 +87,11 @@ def _resolved_model_profile(args, config: dict, model_name: str) -> dict[str, ob
     return resolved
 
 
-def _resolve_model_names(args) -> list[str]:
+def _resolve_model_names(args, config: dict) -> list[str]:
     if not args.models:
+        configured_models = config.get("classification", {}).get("benchmark", {}).get("models")
+        if configured_models:
+            return [validate_model_name(model_name, task="classification") for model_name in configured_models]
         return list(BENCHMARK_CLASSIFICATION_MODELS)
 
     model_names = [model_name.strip() for model_name in args.models.split(",") if model_name.strip()]
@@ -146,6 +155,7 @@ def _failure_hint(*, experiment_dir: Path, stage_name: str) -> str:
 
 def main(args):
     config = load_config(args.config)
+    skip_test = args.skip_test or bool(config.get("classification", {}).get("benchmark", {}).get("skip_test", False))
     requested_benchmark_name = args.benchmark_name or datetime.now().strftime("benchmark_%Y%m%d_%H%M%S")
     benchmark_root, used_unique_dir = make_unique_run_dir(Path("log") / "classification" / "benchmarks" / requested_benchmark_name)
     benchmark_name = benchmark_root.name
@@ -153,7 +163,7 @@ def main(args):
     benchmark_log_path = benchmark_root / "benchmark.log"
 
     summary_rows: list[dict] = []
-    model_names = _resolve_model_names(args)
+    model_names = _resolve_model_names(args, config)
     if used_unique_dir:
         print(
             f"Requested benchmark_name '{requested_benchmark_name}' existed. "
@@ -222,7 +232,7 @@ def main(args):
             )
 
             test_returncode = None
-            if train_result.returncode == 0:
+            if train_result.returncode == 0 and not skip_test:
                 test_command = _append_optional_args(
                     [
                         sys.executable,
@@ -250,7 +260,7 @@ def main(args):
             benchmark_seconds = float(time.perf_counter() - start_time)
             best_metrics = _load_json(best_metrics_path) if best_metrics_path.exists() else {}
             test_metrics = _load_json(test_metrics_path) if test_metrics_path.exists() else {}
-            status = "ok" if train_result.returncode == 0 and test_returncode == 0 else "failed"
+            status = "ok" if train_result.returncode == 0 and (skip_test or test_returncode == 0) else "failed"
 
             summary_rows.append(
                 {
